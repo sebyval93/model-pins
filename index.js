@@ -274,20 +274,29 @@ function bypassIsIntended() {
         return !!c.textCompletionSettings?.bypass_status_check;
     }
     if (c.mainApi === 'openai') {
-        return c.chatCompletionSettings?.chat_completion_source === 'openai' && !!c.chatCompletionSettings?.bypass_status_check;
+        const cc = c.chatCompletionSettings;
+        // Newer SillyTavern: a Custom provider set to a manual model list skips the check on purpose.
+        if (cc?.chat_completion_source === 'custom') {
+            return cc?.custom_provider_state?.active?.models?.mode === 'manual';
+        }
+        return cc?.chat_completion_source === 'openai' && !!cc?.bypass_status_check;
     }
     return false;
 }
 
-/** 'up', 'down' (no connection) or 'unconfirmed' (status check bypassed because it failed). */
+/**
+ * 'up', 'down' (no connection) or 'unconfirmed' (the check failed but SillyTavern still allows sending:
+ * "Status check bypassed", or on newer SillyTavern Custom connections "Not checked; use Test Message").
+ */
 function connectionState() {
     const c = ctx();
     const status = c.onlineStatus;
     if (!status || status === 'no_connection') {
         return 'down';
     }
-    const bypassed = typeof c.translate === 'function' ? c.translate('Status check bypassed') : 'Status check bypassed';
-    if (status === bypassed && !bypassIsIntended()) {
+    const tr = (text) => (typeof c.translate === 'function' ? c.translate(text) : text);
+    const unverified = [tr('Status check bypassed'), tr('Not checked; use Test Message')];
+    if (unverified.includes(status) && !bypassIsIntended()) {
         return 'unconfirmed';
     }
     return 'up';

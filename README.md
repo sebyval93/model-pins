@@ -19,7 +19,7 @@ A pin on the profile you are already using only changes the model. A pin on anot
 
 1. In SillyTavern, open the **Extensions** panel and click **Install extension**.
 2. Paste `https://github.com/sebyval93/model-pins`.
-3. Click **Install just for me** (or **Install for all users**).
+3. Click **Install just for me** (or **Install for all users**), then confirm with **Yes, install it**.
 
 ## License
 
