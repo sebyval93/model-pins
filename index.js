@@ -286,9 +286,10 @@ function connectionState() {
 }
 
 /**
- * After a profile load, make sure the connection is actually up. Loading a profile that carries a
- * saved key rotates that key, and SillyTavern resets the connection when a key rotates; only its
- * auto-connect option reconnects afterwards. So: wait for a check SillyTavern runs itself, and if
+ * Make sure the connection is actually up before a model is set: after a profile load (loading a
+ * profile that carries a saved key rotates that key, and SillyTavern resets the connection when a
+ * key rotates), or whenever nothing is connected yet (page load with auto-connect off). Only
+ * SillyTavern's auto-connect option reconnects by itself. So: wait for a check SillyTavern runs itself, and if
  * none comes, press the current API's Connect button once and wait for that check to finish.
  * @param {string} apiKey Result of /api (a key of CONNECT_API_MAP)
  * @returns {Promise<{ state: 'up'|'unconfirmed'|'down' }>} 'unconfirmed' is SillyTavern's "Status
@@ -357,6 +358,8 @@ async function switchToPin(pin) {
     try {
         let loadedProfileName = null;
         let connection = null;
+        // What the messages name: the pin's profile, or the API for a profile-less pin.
+        let target = `the ${pin.api} API`;
 
         if (pin.profileId) {
             const profile = findProfile(pin.profileId);
@@ -364,6 +367,7 @@ async function switchToPin(pin) {
                 toastr.error(MISSING_PROFILE_MESSAGE);
                 return;
             }
+            target = `"${profile.name}"`;
             if (!(await isProfileLive(profile))) {
                 // timeout=0: wait for the profile to be applied, not for a connection that
                 // nothing may start; ensureConnected() takes care of that.
@@ -382,6 +386,13 @@ async function switchToPin(pin) {
                 toastr.warning(`This pin was saved without a connection profile and only works on the ${pin.api} API.`);
                 return;
             }
+        }
+
+        // On every path: if nothing is connected (e.g. right after page load with auto-connect off),
+        // connect before setting the model, so list-based sources have their model list. When the
+        // connection is already up or unconfirmed it is left alone, so a same-profile switch stays instant.
+        if (!connection && connectionState() === 'down') {
+            connection = await ensureConnected((await runCommand('/api')).trim());
         }
 
         // When a profile was just loaded, this is that profile's own model.
@@ -405,7 +416,10 @@ async function switchToPin(pin) {
             const modelText = modelOk
                 ? `the model is set to "${pin.model}"`
                 : `the model "${pin.model}" could not be set${now ? ` (using "${now}")` : ''}`;
-            toastr.error(`Could not connect to "${loadedProfileName}". The profile is loaded and ${modelText}. Press Connect in API Connections to try again.`);
+            const detail = loadedProfileName
+                ? `The profile is loaded and ${modelText}.`
+                : `${modelText.charAt(0).toUpperCase()}${modelText.slice(1)}.`;
+            toastr.error(`Could not connect to ${target}. ${detail} Press Connect in API Connections to try again.`);
             return;
         }
 
@@ -419,7 +433,7 @@ async function switchToPin(pin) {
             return;
         }
         if (connection && connection.state === 'unconfirmed') {
-            toastr.warning(`Switched to ${shortName(pin.model)}, but the connection to "${loadedProfileName}" could not be verified.`);
+            toastr.warning(`Switched to ${shortName(pin.model)}, but the connection to ${target} could not be verified.`);
         } else {
             toastr.success(`Switched to ${shortName(pin.model)}`);
         }
@@ -483,13 +497,21 @@ async function renderMenu() {
     });
 
     const currentPinned = !!current.model && pins.some(p => samePin(p, current));
-    const $footer = $('<div class="model-pins-footer"></div>').append(
-        $('<hr>'),
-        $('<div class="model-pins-current interactable" tabindex="0"></div>').append(
+    // With no model in use (typically: not connected yet, so a list-based source has no list),
+    // there is nothing to pin: say why instead of offering it.
+    const nothingToPin = !current.model;
+    const $current = $('<div class="model-pins-current interactable" tabindex="0"></div>')
+        .toggleClass('model-pins-disabled', nothingToPin)
+        .attr('aria-disabled', nothingToPin ? 'true' : null)
+        .attr('title', nothingToPin ? (connectionState() === 'down' ? 'Not connected to API: connect first to pin a model' : 'No model is selected') : null)
+        .append(
             $('<span class="fa-solid fa-thumbtack"></span>'),
             $('<span></span>').text(currentPinned ? 'Unpin current model' : 'Pin current model'),
-        ),
-    );
+        );
+    if (nothingToPin) {
+        $current.append($('<span class="model-pins-note"></span>').text(connectionState() === 'down' ? 'not connected' : 'no model selected'));
+    }
+    const $footer = $('<div class="model-pins-footer"></div>').append($('<hr>'), $current);
 
     const scrollTop = $menu.find('.model-pins-list').scrollTop() ?? 0;
     $menu.empty().append($list, $footer);
@@ -629,6 +651,9 @@ function addButtonAndMenu() {
 
     $menu.on('click', '.model-pins-current', async function (event) {
         event.stopPropagation();
+        if ($(this).hasClass('model-pins-disabled')) {
+            return;
+        }
         await togglePinCurrent();
     });
 
@@ -645,6 +670,12 @@ function addButtonAndMenu() {
 
     $(document).on('click', function (event) {
         if (!menuVisible) {
+            return;
+        }
+        // Only a real click closes the menu. SillyTavern itself fires jQuery-triggered clicks on its
+        // Connect buttons (e.g. when a model is chosen on vLLM-style sources, or by auto-connect),
+        // which would otherwise close an open menu out from under the user.
+        if (!event.originalEvent) {
             return;
         }
         if ($(event.target).closest('#model_pins_menu, #model_pins_button').length) {

@@ -180,6 +180,19 @@ body.model-pins-switching .model-pins-toggle {
     width: 1em;
 }
 
+/* Nothing to pin (no model in use, e.g. not connected yet). */
+#model_pins_menu .model-pins-current.model-pins-disabled,
+#model_pins_menu .model-pins-current.model-pins-disabled:hover {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+#model_pins_menu .model-pins-note {
+    margin-left: auto;
+    font-size: 0.8em;
+    font-style: italic;
+}
+
 #model_pins_menu .model-pins-empty {
     padding: 5px 8px;
     color: var(--SmartThemeBodyColor);
