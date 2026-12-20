@@ -39,6 +39,14 @@ let menuVisible = false;
 let renderToken = 0;
 let refreshTimer = null;
 let lastRemoveAt = 0;
+// Drag-to-reorder state: no re-render while a drag is in progress (it is replayed afterwards),
+// and the click that follows a drop is not taken as a switch, a removal or an outside click.
+let dragging = false;
+let renderPending = false;
+let suppressClicksUntil = 0;
+const DRAG_CLICK_GUARD_MS = 400;
+/** The pins in the order the menu rows were rendered; rows point into this by data-index. */
+let renderedPins = [];
 /** @type {JQuery<HTMLElement>|null} */
 let $button = null;
 /** @type {JQuery<HTMLElement>|null} */
@@ -460,14 +468,23 @@ async function renderMenu() {
     if (!$menu) {
         return;
     }
+    if (dragging) {
+        renderPending = true; // never rebuild the rows under a drag; replayed when it ends
+        return;
+    }
     const token = ++renderToken;
     const current = await getCurrent();
     if (token !== renderToken) {
         return; // a newer render is under way
     }
+    if (dragging) {
+        renderPending = true;
+        return;
+    }
 
     const pins = getSettings().pins;
-    const $list = $('<div class="model-pins-list"></div>');
+    renderedPins = pins.slice();
+    const $list = $('<div class="model-pins-list"></div>').toggleClass('model-pins-unsortable', pins.length < 2);
 
     if (!pins.length) {
         $list.append($('<div class="model-pins-empty"></div>').text('No pinned models yet.'));
@@ -488,6 +505,7 @@ async function renderMenu() {
             .attr('title', pin.model)
             .toggleClass('model-pins-active', samePin(pin, current));
         $row.append(
+            $('<span class="model-pins-grip fa-solid fa-grip-vertical" title="Drag to reorder"></span>'),
             $('<span class="model-pins-mark fa-solid fa-check"></span>'),
             $('<span class="model-pins-name"></span>').text(ambiguous ? pin.model : short),
             $('<span class="model-pins-profile"></span>').text(label.text).toggleClass('model-pins-missing', label.missing),
@@ -514,10 +532,81 @@ async function renderMenu() {
     const $footer = $('<div class="model-pins-footer"></div>').append($('<hr>'), $current);
 
     const scrollTop = $menu.find('.model-pins-list').scrollTop() ?? 0;
+    $menu.find('.model-pins-list.ui-sortable').sortable('destroy');
     $menu.empty().append($list, $footer);
     $list.scrollTop(scrollTop);
+    if (pins.length > 1) {
+        makeSortable($list);
+    }
     fitMenuHeight();
     popper?.update();
+}
+
+/** True while dragging must not start: a switch is loading or a reply is generating. */
+function reorderBlocked() {
+    return switching || isGenerating();
+}
+
+/**
+ * Drag-to-reorder by the grip only (jQuery UI sortable, as SillyTavern's own lists use it;
+ * touch works through the touch-punch shim SillyTavern loads, with a press-and-hold on mobile).
+ * The "Pin current model" entry is outside the list, so it can never be dragged or displaced.
+ * @param {JQuery<HTMLElement>} $list
+ */
+function makeSortable($list) {
+    const isMobile = typeof ctx().isMobile === 'function' && ctx().isMobile();
+    $list.sortable({
+        items: '> .model-pins-row',
+        handle: '.model-pins-grip',
+        axis: 'y',
+        // No 'containment': jQuery UI clamps to the list's visible box measured at drag start, which
+        // breaks dropping past rows scrolled into view. The list clips the dragged row anyway.
+        tolerance: 'pointer',
+        placeholder: 'model-pins-placeholder',
+        forcePlaceholderSize: true,
+        delay: isMobile ? 750 : 50, // SillyTavern's getSortableDelay()
+        scroll: true,
+        scrollSensitivity: 32,
+        scrollSpeed: 12,
+        // The list scrolls while dragging near its edge; without this, jQuery UI keeps the row
+        // positions it measured when the drag started and cannot drop past the rows scrolled in.
+        refreshPositions: true,
+        disabled: reorderBlocked(),
+        start: () => {
+            dragging = true;
+        },
+        stop: () => {
+            suppressClicksUntil = Date.now() + DRAG_CLICK_GUARD_MS;
+            const order = $list.children('.model-pins-row').map((_, el) => renderedPins[Number(el.getAttribute('data-index'))]).get();
+            dragging = false;
+            applyOrder(order);
+            const pending = renderPending;
+            renderPending = false;
+            // Re-render in any case so data-index matches the new order (and replay a postponed render).
+            renderMenu().catch(error => console.error(LOG, 'Render failed', error));
+            if (pending) {
+                refreshToggles().catch(error => console.error(LOG, 'Refresh failed', error));
+            }
+        },
+    });
+}
+
+/**
+ * Stores the pins in the order the rows now show. Pins added meanwhile keep their place at the end;
+ * pins removed meanwhile stay removed.
+ * @param {Pin[]} order
+ */
+function applyOrder(order) {
+    const settings = getSettings();
+    const current = settings.pins;
+    const ordered = order.filter(pin => pin && current.includes(pin));
+    const rest = current.filter(pin => !ordered.includes(pin));
+    const next = [...ordered, ...rest];
+    if (next.length === current.length && next.every((pin, i) => pin === current[i])) {
+        return;
+    }
+    settings.pins = next;
+    ctx().saveSettingsDebounced();
 }
 
 async function refreshToggles() {
@@ -622,7 +711,18 @@ function addButtonAndMenu() {
         modifiers: [
             { name: 'preventOverflow', options: { padding: 4 } },
             { name: 'flip', options: { padding: 4 } },
+            // top/left instead of a CSS transform: jQuery UI's drag offsets go wrong inside a transformed box
+            { name: 'computeStyles', options: { gpuAcceleration: false } },
         ],
+    });
+
+    // No drag while a switch is loading or a reply is generating (the sortable listens on the list,
+    // so stopping the press at the grip keeps it from ever starting).
+    $menu.on('mousedown touchstart', '.model-pins-grip', function (event) {
+        if (reorderBlocked()) {
+            event.stopPropagation();
+            event.preventDefault();
+        }
     });
 
     $button.on('click', async () => {
@@ -641,17 +741,17 @@ function addButtonAndMenu() {
         // The menu is rebuilt after a removal and the next row slides under the pointer:
         // the second click of a double click must not remove that one too.
         const now = Date.now();
-        if (now - lastRemoveAt < REMOVE_GUARD_MS) {
+        if (now - lastRemoveAt < REMOVE_GUARD_MS || now < suppressClicksUntil || dragging) {
             return;
         }
         lastRemoveAt = now;
-        const index = Number($(this).closest('.model-pins-row').attr('data-index'));
-        await removePin(index);
+        const pin = renderedPins[Number($(this).closest('.model-pins-row').attr('data-index'))];
+        await removePin(getSettings().pins.indexOf(pin));
     });
 
     $menu.on('click', '.model-pins-current', async function (event) {
         event.stopPropagation();
-        if ($(this).hasClass('model-pins-disabled')) {
+        if ($(this).hasClass('model-pins-disabled') || dragging || Date.now() < suppressClicksUntil) {
             return;
         }
         await togglePinCurrent();
@@ -659,11 +759,14 @@ function addButtonAndMenu() {
 
     $menu.on('click', '.model-pins-row', async function (event) {
         event.stopPropagation();
-        if (isGenerating() || switching) {
+        if (isGenerating() || switching || dragging || Date.now() < suppressClicksUntil) {
             return;
         }
-        const index = Number($(this).attr('data-index'));
-        const pin = getSettings().pins[index];
+        // The pin this row was rendered for, provided it is still pinned.
+        const pin = renderedPins[Number($(this).attr('data-index'))];
+        if (!getSettings().pins.includes(pin)) {
+            return;
+        }
         hideMenu();
         await switchToPin(pin);
     });
@@ -676,6 +779,10 @@ function addButtonAndMenu() {
         // Connect buttons (e.g. when a model is chosen on vLLM-style sources, or by auto-connect),
         // which would otherwise close an open menu out from under the user.
         if (!event.originalEvent) {
+            return;
+        }
+        // Releasing a drag (even outside the menu) is not an outside click.
+        if (dragging || Date.now() < suppressClicksUntil) {
             return;
         }
         if ($(event.target).closest('#model_pins_menu, #model_pins_button').length) {

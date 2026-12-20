@@ -8,6 +8,7 @@ A SillyTavern extension for switching between your favourite models in one click
 
 - **Switch:** click the thumbtack next to the wand, then click a pin. The next message or swipe uses that model.
 - **Pin or unpin the current model:** the thumbtack above the model field in API Connections, or the last entry in the pin menu.
+- **Reorder:** drag a pin by its grip.
 - **Remove a pin:** the × on its row.
 
 A pin on the profile you are already using only changes the model. A pin on another profile loads that profile first (with its preset and other settings), connects, then sets the model.

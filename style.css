@@ -114,6 +114,45 @@ body.model-pins-switching .model-pins-toggle {
     opacity: 1;
 }
 
+/* Drag-to-reorder grip: quiet like the remove control; only it starts a drag. */
+#model_pins_menu .model-pins-grip {
+    flex: 0 0 auto;
+    width: 0.8em;
+    margin-right: -4px;
+    font-size: 0.85em;
+    text-align: center;
+    opacity: 0.45;
+    cursor: grab;
+    touch-action: none; /* a drag from the grip must not scroll the list instead */
+}
+
+#model_pins_menu .model-pins-grip:hover {
+    opacity: 0.9;
+}
+
+#model_pins_menu .model-pins-list.model-pins-unsortable .model-pins-grip {
+    display: none;
+}
+
+#model_pins_menu .model-pins-row.ui-sortable-helper {
+    cursor: grabbing;
+    opacity: 1;
+    background-color: var(--SmartThemeBlurTintColor);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+#model_pins_menu .model-pins-placeholder {
+    visibility: visible !important;
+    border: 1px dashed var(--SmartThemeBorderColor);
+    border-radius: 7px;
+    box-sizing: border-box;
+}
+
+body:is(.model-pins-switching, [data-generating="true"]) #model_pins_menu .model-pins-grip {
+    pointer-events: none;
+    opacity: 0.15;
+}
+
 #model_pins_menu .model-pins-mark {
     flex: 0 0 auto;
     width: 1em;
