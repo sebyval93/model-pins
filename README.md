@@ -11,6 +11,8 @@ A SillyTavern extension for switching between your favourite models in one click
 - **Reorder:** drag a pin by its grip.
 - **Remove a pin:** the × on its row.
 
+<img src="screenshot-toggle.png" width="480" alt="The pin toggle beside the model field in API Connections">
+
 A pin on the profile you are already using only changes the model. A pin on another profile loads that profile first (with its preset and other settings), connects, then sets the model.
 
 ## Install
