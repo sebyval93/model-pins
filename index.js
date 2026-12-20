@@ -1,13 +1,17 @@
 // Model Pins
-// Pin up to five models (each remembered with the connection profile it lives on)
+// Pin a few models (each remembered with the connection profile it lives on)
 // and switch between them from a small menu in the chat bar.
 //
 // The connection is only ever read and changed through SillyTavern's own slash
 // commands (/model, /profile, /api, /api-url), so no core module is imported.
 
 const MODULE = 'modelPins';
+const EXTENSION_PATH = 'third-party/model-pins';
 const LOG = '[model-pins]';
-const MAX_PINS = 5;
+const DEFAULT_MAX_PINS = 5;
+const MIN_MAX_PINS = 1;
+const MAX_MAX_PINS = 99;
+const REMOVE_GUARD_MS = 500;
 
 const MISSING_PROFILE_MESSAGE = 'The connection profile for this pin no longer exists. Remove the pin and pin the model again.';
 
@@ -22,6 +26,7 @@ const REFRESH_EVENTS = [
     'CONNECTION_PROFILE_LOADED',
     'CONNECTION_PROFILE_UPDATED',
     'CONNECTION_PROFILE_DELETED',
+    'ONLINE_STATUS_CHANGED',
 ];
 
 /** @typedef {{ model: string, profileId: string|null, api: string }} Pin */
@@ -31,6 +36,7 @@ let toggling = false;
 let menuVisible = false;
 let renderToken = 0;
 let refreshTimer = null;
+let lastRemoveAt = 0;
 /** @type {JQuery<HTMLElement>|null} */
 let $button = null;
 /** @type {JQuery<HTMLElement>|null} */
@@ -39,16 +45,32 @@ let popper = null;
 
 const ctx = () => SillyTavern.getContext();
 
-/** @returns {{ pins: Pin[] }} */
+/** @param {any} pin */
+function isValidPin(pin) {
+    return !!pin && typeof pin === 'object' && typeof pin.model === 'string' && pin.model.trim() !== '';
+}
+
+/** @returns {{ pins: Pin[], maxPins?: number }} */
 function getSettings() {
     const extensionSettings = ctx().extensionSettings;
     if (!extensionSettings[MODULE] || typeof extensionSettings[MODULE] !== 'object') {
         extensionSettings[MODULE] = { pins: [] };
     }
-    if (!Array.isArray(extensionSettings[MODULE].pins)) {
-        extensionSettings[MODULE].pins = [];
+    const settings = extensionSettings[MODULE];
+    if (!Array.isArray(settings.pins)) {
+        settings.pins = [];
     }
-    return extensionSettings[MODULE];
+    // One malformed entry (e.g. a hand-edited settings file) must not break the menu.
+    if (!settings.pins.every(isValidPin)) {
+        settings.pins = settings.pins.filter(isValidPin);
+    }
+    return settings;
+}
+
+/** The configured pin limit; anything missing or invalid means the default. */
+function getMaxPins() {
+    const value = getSettings().maxPins;
+    return Number.isInteger(value) && value >= MIN_MAX_PINS && value <= MAX_MAX_PINS ? value : DEFAULT_MAX_PINS;
 }
 
 /** Connection-manager settings, or null when that extension is disabled. */
@@ -100,7 +122,7 @@ function findProfile(profileId) {
 }
 
 /**
- * True when the profile is selected and the live API (and URL, if the profile has one)
+ * True when the profile is selected and the live API (and URL, if both sides have one)
  * still match it, i.e. the user has not changed the connection by hand since loading it.
  * @param {object} profile
  * @param {string|null} [liveApi] Already-known result of /api
@@ -112,13 +134,16 @@ async function isProfileLive(profile, liveApi = null) {
     }
     if (profile.api) {
         const api = liveApi ?? (await runCommand('/api')).trim();
-        if (api !== profile.api) {
+        if (api !== String(profile.api).trim()) {
             return false;
         }
     }
-    if (profile['api-url']) {
-        const url = (await runCommand('/api-url quiet=true')).trim();
-        if (url !== profile['api-url']) {
+    const savedUrl = String(profile['api-url'] ?? '').trim();
+    if (savedUrl) {
+        const liveUrl = (await runCommand('/api-url quiet=true')).trim();
+        // An empty live URL means the source has no URL at all: a URL left in the
+        // profile from another source (connection-manager never clears it) is stale.
+        if (liveUrl && liveUrl !== savedUrl) {
             return false;
         }
     }
@@ -176,6 +201,11 @@ function pinContextLabel(pin) {
     return { text: profile.name, missing: false };
 }
 
+/** @param {number} max */
+function limitMessage(max) {
+    return `You can pin up to ${max} ${max === 1 ? 'model' : 'models'}. Unpin one first.`;
+}
+
 function isGenerating() {
     return document.body.dataset.generating === 'true';
 }
@@ -186,7 +216,7 @@ function saveAndRefresh() {
 }
 
 async function togglePinCurrent() {
-    if (toggling) {
+    if (toggling || switching) {
         return;
     }
     toggling = true;
@@ -198,10 +228,11 @@ async function togglePinCurrent() {
         }
         const pins = getSettings().pins;
         const index = pins.findIndex(p => samePin(p, current));
+        const max = getMaxPins();
         if (index !== -1) {
             pins.splice(index, 1);
-        } else if (pins.length >= MAX_PINS) {
-            toastr.warning('You can pin up to 5 models. Unpin one first.');
+        } else if (pins.length >= max) {
+            toastr.warning(limitMessage(max));
         } else {
             pins.push({ model: current.model, profileId: current.profileId, api: current.api });
         }
@@ -225,6 +256,7 @@ function removePin(index) {
 
 /** @param {boolean} busy */
 function setBusy(busy) {
+    document.body.classList.toggle('model-pins-switching', busy);
     if (!$button) {
         return;
     }
@@ -235,15 +267,34 @@ function setBusy(busy) {
         .attr('title', busy ? 'Switching model…' : 'Pinned models');
 }
 
+/**
+ * On the Custom source, make the "Available Models" dropdown show the model now in use, without
+ * firing its change handler. Otherwise core code that re-fires that change (e.g. after a source
+ * re-select) would copy the earlier, stale selection back into the model field.
+ * @param {string} model
+ */
+async function syncCustomModelSelect(model) {
+    const select = document.getElementById('model_custom_select');
+    if (!(select instanceof HTMLSelectElement)) {
+        return;
+    }
+    if ((await runCommand('/api')).trim() !== 'custom') {
+        return;
+    }
+    if (Array.from(select.options).some(option => option.value === model)) {
+        select.value = model;
+    }
+}
+
 /** @param {Pin} pin */
 async function switchToPin(pin) {
-    if (isGenerating() || switching || !pin) {
+    if (isGenerating() || switching || !isValidPin(pin)) {
         return;
     }
     switching = true;
     setBusy(true);
     try {
-        let profileChanged = false;
+        let loadedProfileName = null;
 
         if (pin.profileId) {
             const profile = findProfile(pin.profileId);
@@ -257,7 +308,7 @@ async function switchToPin(pin) {
                     toastr.error(`Could not load the connection profile "${profile.name}".`);
                     return;
                 }
-                profileChanged = true;
+                loadedProfileName = profile.name;
             }
         } else {
             const api = (await runCommand('/api')).trim();
@@ -267,16 +318,26 @@ async function switchToPin(pin) {
             }
         }
 
+        // When a profile was just loaded, this is that profile's own model.
         const previous = (await runCommand('/model quiet=true')).trim();
         const result = (await runCommand(`/model quiet=true ${quoteArg(pin.model)}`)).trim();
         if (result !== pin.model) {
             // /model picks the closest match when the id is not in the list: undo that.
-            if (!profileChanged && previous && result !== previous) {
-                await runCommand(`/model quiet=true ${quoteArg(previous)}`);
+            let restored = !result || result === previous;
+            if (previous && result !== previous) {
+                const back = (await runCommand(`/model quiet=true ${quoteArg(previous)}`)).trim();
+                restored = back === previous;
             }
-            toastr.error(`The model "${pin.model}" is not available on this connection.`);
+            const now = restored ? previous : (await runCommand('/model quiet=true')).trim();
+            const using = now ? ` Using "${now}".` : '';
+            if (loadedProfileName) {
+                toastr.error(`The model "${pin.model}" is not available on the "${loadedProfileName}" connection. The profile was loaded with its own model.${using}`);
+            } else {
+                toastr.error(`The model "${pin.model}" is not available on this connection. The model was not changed.${using}`);
+            }
             return;
         }
+        await syncCustomModelSelect(pin.model);
         toastr.success(`Switched to ${shortName(pin.model)}`);
     } catch (error) {
         console.error(LOG, 'Switch failed', error);
@@ -286,6 +347,15 @@ async function switchToPin(pin) {
         setBusy(false);
         scheduleRefresh();
     }
+}
+
+/** Caps the menu to the room above the button, so it never runs off the top of the screen. */
+function fitMenuHeight() {
+    if (!$menu || !$button) {
+        return;
+    }
+    const top = $button.get(0).getBoundingClientRect().top;
+    $menu.css('max-height', `${Math.max(120, Math.floor(top - 8))}px`);
 }
 
 async function renderMenu() {
@@ -299,38 +369,48 @@ async function renderMenu() {
     }
 
     const pins = getSettings().pins;
-    const rows = [];
+    const $list = $('<div class="model-pins-list"></div>');
 
     if (!pins.length) {
-        rows.push($('<div class="model-pins-empty"></div>').text('No pinned models yet.'));
+        $list.append($('<div class="model-pins-empty"></div>').text('No pinned models yet.'));
     }
 
-    pins.forEach((pin, index) => {
-        const active = samePin(pin, current);
-        const label = pinContextLabel(pin);
+    const entries = pins.map(pin => ({ pin, label: pinContextLabel(pin), short: shortName(pin.model) }));
+    const keyCount = new Map();
+    for (const entry of entries) {
+        const key = `${entry.short}\u0000${entry.label.text}`;
+        keyCount.set(key, (keyCount.get(key) ?? 0) + 1);
+    }
+
+    entries.forEach(({ pin, label, short }, index) => {
+        // Two rows that would look the same show their full ids instead.
+        const ambiguous = keyCount.get(`${short}\u0000${label.text}`) > 1;
         const $row = $('<div class="model-pins-row interactable" tabindex="0"></div>')
             .attr('data-index', index)
             .attr('title', pin.model)
-            .toggleClass('model-pins-active', active);
+            .toggleClass('model-pins-active', samePin(pin, current));
         $row.append(
             $('<span class="model-pins-mark fa-solid fa-check"></span>'),
-            $('<span class="model-pins-name"></span>').text(shortName(pin.model)),
+            $('<span class="model-pins-name"></span>').text(ambiguous ? pin.model : short),
             $('<span class="model-pins-profile"></span>').text(label.text).toggleClass('model-pins-missing', label.missing),
             $('<span class="model-pins-remove fa-solid fa-xmark interactable" tabindex="0" title="Remove pin"></span>'),
         );
-        rows.push($row);
+        $list.append($row);
     });
 
     const currentPinned = !!current.model && pins.some(p => samePin(p, current));
-    rows.push($('<hr>'));
-    rows.push(
+    const $footer = $('<div class="model-pins-footer"></div>').append(
+        $('<hr>'),
         $('<div class="model-pins-current interactable" tabindex="0"></div>').append(
             $('<span class="fa-solid fa-thumbtack"></span>'),
             $('<span></span>').text(currentPinned ? 'Unpin current model' : 'Pin current model'),
         ),
     );
 
-    $menu.empty().append(rows);
+    const scrollTop = $menu.find('.model-pins-list').scrollTop() ?? 0;
+    $menu.empty().append($list, $footer);
+    $list.scrollTop(scrollTop);
+    fitMenuHeight();
     popper?.update();
 }
 
@@ -407,11 +487,18 @@ async function showMenu() {
         return;
     }
     menuVisible = true;
-    await renderMenu();
+    try {
+        await renderMenu();
+    } catch (error) {
+        menuVisible = false;
+        console.error(LOG, 'Render failed', error);
+        return;
+    }
     if (!menuVisible) {
         return;
     }
     $menu.stop(true, true).fadeIn(125);
+    fitMenuHeight();
     popper?.update();
 }
 
@@ -445,6 +532,13 @@ function addButtonAndMenu() {
 
     $menu.on('click', '.model-pins-remove', async function (event) {
         event.stopPropagation();
+        // The menu is rebuilt after a removal and the next row slides under the pointer:
+        // the second click of a double click must not remove that one too.
+        const now = Date.now();
+        if (now - lastRemoveAt < REMOVE_GUARD_MS) {
+            return;
+        }
+        lastRemoveAt = now;
         const index = Number($(this).closest('.model-pins-row').attr('data-index'));
         await removePin(index);
     });
@@ -474,6 +568,68 @@ function addButtonAndMenu() {
         }
         hideMenu();
     });
+
+    $(window).on('resize', () => {
+        if (menuVisible) {
+            fitMenuHeight();
+            popper?.update();
+        }
+    });
+}
+
+/**
+ * Turns whatever is in the field into a whole number in range.
+ * @param {string} raw
+ * @returns {number|null} null when the field holds no number at all
+ */
+function parseMaxPins(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) {
+        return null;
+    }
+    const value = Number(text);
+    if (!Number.isFinite(value)) {
+        return null;
+    }
+    return Math.min(MAX_MAX_PINS, Math.max(MIN_MAX_PINS, Math.round(value)));
+}
+
+/** @param {number} value */
+function applyMaxPins(value) {
+    if (getSettings().maxPins === value) {
+        return;
+    }
+    getSettings().maxPins = value;
+    ctx().saveSettingsDebounced();
+    scheduleRefresh();
+}
+
+async function addSettingsSection() {
+    if (document.getElementById('model_pins_settings')) {
+        return;
+    }
+    const html = await ctx().renderExtensionTemplateAsync(EXTENSION_PATH, 'settings');
+    $('#extensions_settings').append(html);
+
+    const $input = $('#model_pins_max');
+    $input.attr({ min: MIN_MAX_PINS, max: MAX_MAX_PINS, step: 1 }).val(getMaxPins());
+
+    // While typing: store only values that are already valid, never rewrite the field.
+    $input.on('input', function () {
+        const text = String($(this).val() ?? '').trim();
+        const value = Number(text);
+        if (text && Number.isInteger(value) && value >= MIN_MAX_PINS && value <= MAX_MAX_PINS) {
+            applyMaxPins(value);
+        }
+    });
+
+    // On commit (Enter, blur, spinner): bring the field itself to a valid value.
+    $input.on('change blur', function () {
+        const parsed = parseMaxPins(String($(this).val() ?? ''));
+        const value = parsed ?? getMaxPins();
+        $(this).val(value);
+        applyMaxPins(value);
+    });
 }
 
 function init() {
@@ -484,9 +640,13 @@ function init() {
     $(document).on('click', '.model-pins-toggle', async function (event) {
         event.preventDefault();
         event.stopPropagation();
+        if (switching) {
+            return;
+        }
         await togglePinCurrent();
     });
     $(document).on('input', '#custom_model_id', scheduleRefresh);
+    $(document).on('input change', '#custom_api_url_text', scheduleRefresh);
 
     const { eventSource, eventTypes } = ctx();
     for (const name of REFRESH_EVENTS) {
@@ -494,8 +654,15 @@ function init() {
             eventSource.on(eventTypes[name], scheduleRefresh);
         }
     }
-    eventSource.on(eventTypes.GENERATION_STARTED, hideMenu);
+    eventSource.on(eventTypes.GENERATION_STARTED, (_type, _options, dryRun) => {
+        if (dryRun) {
+            return; // token counting etc.; nothing is being generated
+        }
+        hideMenu();
+    });
     eventSource.on(eventTypes.APP_READY, scheduleRefresh);
+
+    addSettingsSection().catch(error => console.error(LOG, 'Settings section failed', error));
 }
 
 jQuery(() => {

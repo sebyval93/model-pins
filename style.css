@@ -31,10 +31,42 @@ body[data-generating="true"] #leftSendForm > #model_pins_button {
     min-width: 200px;
     max-width: min(420px, calc(100vw - 8px));
     max-width: min(420px, calc(100dvw - 8px));
+    /* fallback; the script caps it to the room above the button */
     max-height: calc(100dvh - calc(2 * var(--bottomFormBlockSize) + 10px));
+    overflow: hidden;
+    box-sizing: border-box;
+    /* the pin list scrolls; the "Pin current model" entry stays below it */
+    display: flex;
+    flex-direction: column;
+}
+
+#model_pins_menu .model-pins-list {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
-    box-sizing: border-box;
+    overscroll-behavior: contain;
+}
+
+#model_pins_menu .model-pins-footer {
+    flex: 0 0 auto;
+}
+
+/* While a switch loads a profile, nothing that starts a generation can be clicked. */
+body.model-pins-switching :is(#send_but, #mes_continue, #mes_impersonate, .swipe_left, .swipe_right, .mes_img_swipe_left, .mes_img_swipe_right) {
+    opacity: 0.25 !important;
+    pointer-events: none !important;
+}
+
+/* The API-panel toggle is inert during a switch too. */
+body.model-pins-switching .model-pins-toggle {
+    opacity: 0.15;
+    pointer-events: none;
+}
+
+/* Settings section */
+#model_pins_settings #model_pins_max {
+    max-width: 8em;
 }
 
 #model_pins_menu .model-pins-row,

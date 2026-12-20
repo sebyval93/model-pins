@@ -7,5 +7,5 @@
     "css": "style.css",
     "author": "local",
     "version": "1.0.0",
-    "description": "Pin up to five models (each with the connection profile it lives on) and switch between them from a small menu in the chat bar."
+    "description": "Pin a few models (each with the connection profile it lives on) and switch between them from a small menu in the chat bar."
 }
