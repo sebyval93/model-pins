@@ -17,7 +17,7 @@ Both do the same thing, and both unpin when the current model is already pinned.
 
 **Removing.** Click the × on a row.
 
-**Limit.** Extensions panel > Model Pins > "Maximum pinned models" (1 to 99, default 5). Lowering it keeps the pins you already have; you just cannot add more until you are under the limit. A long list scrolls inside the menu.
+**No limit.** Pin as many as you like; a long list scrolls inside the menu. There are no settings.
 
 ## What a switch does
 
@@ -48,7 +48,6 @@ Pins are stored with the other extension settings, under `extension_settings.mod
 
 ```json
 {
-  "maxPins": 5,
   "pins": [
     { "model": "moonshotai/Kimi-K3-TEE", "profileId": "<connection profile id>", "api": "custom" }
   ]
@@ -60,7 +59,6 @@ Files:
 - `manifest.json`: extension manifest
 - `index.js`: all behaviour
 - `style.css`: button, menu and toggle styling (uses the theme's colours)
-- `settings.html`: the section in the Extensions panel
 
 ## Install
 

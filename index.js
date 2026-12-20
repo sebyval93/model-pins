@@ -6,11 +6,7 @@
 // commands (/model, /profile, /api, /api-url), so no core module is imported.
 
 const MODULE = 'modelPins';
-const EXTENSION_PATH = 'third-party/model-pins';
 const LOG = '[model-pins]';
-const DEFAULT_MAX_PINS = 5;
-const MIN_MAX_PINS = 1;
-const MAX_MAX_PINS = 99;
 const REMOVE_GUARD_MS = 500;
 
 const MISSING_PROFILE_MESSAGE = 'The connection profile for this pin no longer exists. Remove the pin and pin the model again.';
@@ -50,7 +46,7 @@ function isValidPin(pin) {
     return !!pin && typeof pin === 'object' && typeof pin.model === 'string' && pin.model.trim() !== '';
 }
 
-/** @returns {{ pins: Pin[], maxPins?: number }} */
+/** @returns {{ pins: Pin[] }} */
 function getSettings() {
     const extensionSettings = ctx().extensionSettings;
     if (!extensionSettings[MODULE] || typeof extensionSettings[MODULE] !== 'object') {
@@ -64,13 +60,9 @@ function getSettings() {
     if (!settings.pins.every(isValidPin)) {
         settings.pins = settings.pins.filter(isValidPin);
     }
+    // Left over from a version that had a pin limit.
+    delete settings.maxPins;
     return settings;
-}
-
-/** The configured pin limit; anything missing or invalid means the default. */
-function getMaxPins() {
-    const value = getSettings().maxPins;
-    return Number.isInteger(value) && value >= MIN_MAX_PINS && value <= MAX_MAX_PINS ? value : DEFAULT_MAX_PINS;
 }
 
 /** Connection-manager settings, or null when that extension is disabled. */
@@ -201,11 +193,6 @@ function pinContextLabel(pin) {
     return { text: profile.name, missing: false };
 }
 
-/** @param {number} max */
-function limitMessage(max) {
-    return `You can pin up to ${max} ${max === 1 ? 'model' : 'models'}. Unpin one first.`;
-}
-
 function isGenerating() {
     return document.body.dataset.generating === 'true';
 }
@@ -228,11 +215,8 @@ async function togglePinCurrent() {
         }
         const pins = getSettings().pins;
         const index = pins.findIndex(p => samePin(p, current));
-        const max = getMaxPins();
         if (index !== -1) {
             pins.splice(index, 1);
-        } else if (pins.length >= max) {
-            toastr.warning(limitMessage(max));
         } else {
             pins.push({ model: current.model, profileId: current.profileId, api: current.api });
         }
@@ -577,61 +561,6 @@ function addButtonAndMenu() {
     });
 }
 
-/**
- * Turns whatever is in the field into a whole number in range.
- * @param {string} raw
- * @returns {number|null} null when the field holds no number at all
- */
-function parseMaxPins(raw) {
-    const text = String(raw ?? '').trim();
-    if (!text) {
-        return null;
-    }
-    const value = Number(text);
-    if (!Number.isFinite(value)) {
-        return null;
-    }
-    return Math.min(MAX_MAX_PINS, Math.max(MIN_MAX_PINS, Math.round(value)));
-}
-
-/** @param {number} value */
-function applyMaxPins(value) {
-    if (getSettings().maxPins === value) {
-        return;
-    }
-    getSettings().maxPins = value;
-    ctx().saveSettingsDebounced();
-    scheduleRefresh();
-}
-
-async function addSettingsSection() {
-    if (document.getElementById('model_pins_settings')) {
-        return;
-    }
-    const html = await ctx().renderExtensionTemplateAsync(EXTENSION_PATH, 'settings');
-    $('#extensions_settings').append(html);
-
-    const $input = $('#model_pins_max');
-    $input.attr({ min: MIN_MAX_PINS, max: MAX_MAX_PINS, step: 1 }).val(getMaxPins());
-
-    // While typing: store only values that are already valid, never rewrite the field.
-    $input.on('input', function () {
-        const text = String($(this).val() ?? '').trim();
-        const value = Number(text);
-        if (text && Number.isInteger(value) && value >= MIN_MAX_PINS && value <= MAX_MAX_PINS) {
-            applyMaxPins(value);
-        }
-    });
-
-    // On commit (Enter, blur, spinner): bring the field itself to a valid value.
-    $input.on('change blur', function () {
-        const parsed = parseMaxPins(String($(this).val() ?? ''));
-        const value = parsed ?? getMaxPins();
-        $(this).val(value);
-        applyMaxPins(value);
-    });
-}
-
 function init() {
     getSettings();
     addButtonAndMenu();
@@ -661,8 +590,6 @@ function init() {
         hideMenu();
     });
     eventSource.on(eventTypes.APP_READY, scheduleRefresh);
-
-    addSettingsSection().catch(error => console.error(LOG, 'Settings section failed', error));
 }
 
 jQuery(() => {

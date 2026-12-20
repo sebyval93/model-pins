@@ -64,11 +64,6 @@ body.model-pins-switching .model-pins-toggle {
     pointer-events: none;
 }
 
-/* Settings section */
-#model_pins_settings #model_pins_max {
-    max-width: 8em;
-}
-
 #model_pins_menu .model-pins-row,
 #model_pins_menu .model-pins-current {
     display: flex;
