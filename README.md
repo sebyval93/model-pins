@@ -24,7 +24,7 @@ Both do the same thing, and both unpin when the current model is already pinned.
 | The pin lives on | What happens |
 |---|---|
 | the profile already in use | Only the model changes. Instant; preset and everything else stay as they are. |
-| another profile | That profile is loaded first, exactly as if picked in the Connection Profile dropdown (so its preset, post-processing and so on come with it), then the model is set. Takes about a second while it reconnects. |
+| another profile | That profile is loaded first, exactly as if picked in the Connection Profile dropdown (so its preset, post-processing and so on come with it), then the extension makes sure the connection is up (pressing Connect itself when SillyTavern's "Auto-connect" is off), then the model is set. Usually about a second. If the connection cannot be established within 10 seconds you get an error instead of "Switched", with the profile loaded. On a Custom (OpenAI-compatible) endpoint SillyTavern cannot tell a dead endpoint from one that works but offers no model list, so there a failed check gives "Switched ..., but the connection could not be verified" instead. |
 | no profile (pinned while none was selected, or after the connection was changed by hand) | Only the model changes, and only while the same API is in use. On another API the pin tells you so and does nothing. |
 
 Things worth knowing:
@@ -42,7 +42,7 @@ Things worth knowing:
 
 ## How it works
 
-No SillyTavern core file is touched and no core module is imported. The extension reads and changes the connection only through SillyTavern's own slash commands (`/model`, `/profile`, `/api`, `/api-url`) via `SillyTavern.getContext()`, so it should keep working across updates.
+No SillyTavern core file is touched and no core module is imported. The extension reads and changes the connection only through SillyTavern's own slash commands (`/model`, `/profile`, `/api`, `/api-url`) via `SillyTavern.getContext()`, plus, after loading a profile, the current API's own Connect button when nothing else reconnects. (Loading a profile that carries a saved API key rotates that key, and SillyTavern drops the connection when a key rotates; only its "Auto-connect" option reconnects by itself.) So it should keep working across updates.
 
 Pins are stored with the other extension settings, under `extension_settings.modelPins`:
 

@@ -3,11 +3,17 @@
 // and switch between them from a small menu in the chat bar.
 //
 // The connection is only ever read and changed through SillyTavern's own slash
-// commands (/model, /profile, /api, /api-url), so no core module is imported.
+// commands (/model, /profile, /api, /api-url) and, after a profile load, the current
+// API's own Connect button, so no core module is imported.
 
 const MODULE = 'modelPins';
 const LOG = '[model-pins]';
 const REMOVE_GUARD_MS = 500;
+// How long a switch to another profile waits for its connection to come up.
+const CONNECT_TIMEOUT_MS = 10000;
+// With auto-connect on, SillyTavern reconnects by itself ~100 ms after the API is reset;
+// give it this long to start before pressing Connect ourselves.
+const AUTO_CONNECT_GRACE_MS = 1000;
 
 const MISSING_PROFILE_MESSAGE = 'The connection profile for this pin no longer exists. Remove the pin and pin the model again.';
 
@@ -244,11 +250,82 @@ function setBusy(busy) {
     if (!$button) {
         return;
     }
+    // Only a class: the spinner is drawn by CSS inside the button's own clipped box, so the
+    // button never changes size and nothing around it overflows while it spins.
     $button
         .toggleClass('model-pins-busy', busy)
-        .toggleClass('fa-thumbtack', !busy)
-        .toggleClass('fa-spinner fa-spin', busy)
         .attr('title', busy ? 'Switching model…' : 'Pinned models');
+}
+
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** True when the current status check bypass is the user's own setting, not a failed check. */
+function bypassIsIntended() {
+    const c = ctx();
+    if (c.mainApi === 'textgenerationwebui') {
+        return !!c.textCompletionSettings?.bypass_status_check;
+    }
+    if (c.mainApi === 'openai') {
+        return c.chatCompletionSettings?.chat_completion_source === 'openai' && !!c.chatCompletionSettings?.bypass_status_check;
+    }
+    return false;
+}
+
+/** 'up', 'down' (no connection) or 'unconfirmed' (status check bypassed because it failed). */
+function connectionState() {
+    const c = ctx();
+    const status = c.onlineStatus;
+    if (!status || status === 'no_connection') {
+        return 'down';
+    }
+    const bypassed = typeof c.translate === 'function' ? c.translate('Status check bypassed') : 'Status check bypassed';
+    if (status === bypassed && !bypassIsIntended()) {
+        return 'unconfirmed';
+    }
+    return 'up';
+}
+
+/**
+ * After a profile load, make sure the connection is actually up. Loading a profile that carries a
+ * saved key rotates that key, and SillyTavern resets the connection when a key rotates; only its
+ * auto-connect option reconnects afterwards. So: wait for a check SillyTavern runs itself, and if
+ * none comes, press the current API's Connect button once and wait for that check to finish.
+ * @param {string} apiKey Result of /api (a key of CONNECT_API_MAP)
+ * @returns {Promise<{ state: 'up'|'unconfirmed'|'down' }>} 'unconfirmed' is SillyTavern's "Status
+ *   check bypassed": the check failed but sending is still allowed (a dead endpoint, or one that
+ *   answers chat requests without offering a model list).
+ */
+async function ensureConnected(apiKey) {
+    const c = ctx();
+    const selector = c.CONNECT_API_MAP?.[apiKey]?.button ?? null;
+    const button = selector ? document.querySelector(selector) : null;
+    const checkRunning = () => !!button && button.classList.contains('disabled');
+    const autoConnect = !!c.powerUserSettings?.auto_connect;
+    const start = Date.now();
+    let clicked = false;
+
+    await delay(150); // let checks cancelled by the profile load settle
+    while (Date.now() - start < CONNECT_TIMEOUT_MS) {
+        const state = connectionState();
+        if (state === 'up') {
+            return { state };
+        }
+        if (!checkRunning()) {
+            if (clicked) {
+                // Our own check has finished without a confirmed connection.
+                return { state };
+            }
+            if (!autoConnect || Date.now() - start >= AUTO_CONNECT_GRACE_MS) {
+                if (!button) {
+                    return { state };
+                }
+                $(button).trigger('click');
+                clicked = true;
+            }
+        }
+        await delay(100);
+    }
+    return { state: connectionState() };
 }
 
 /**
@@ -279,6 +356,7 @@ async function switchToPin(pin) {
     setBusy(true);
     try {
         let loadedProfileName = null;
+        let connection = null;
 
         if (pin.profileId) {
             const profile = findProfile(pin.profileId);
@@ -287,12 +365,16 @@ async function switchToPin(pin) {
                 return;
             }
             if (!(await isProfileLive(profile))) {
-                const loaded = await runCommand(`/profile await=true timeout=5000 ${quoteArg(profile.name)}`);
+                // timeout=0: wait for the profile to be applied, not for a connection that
+                // nothing may start; ensureConnected() takes care of that.
+                const loaded = await runCommand(`/profile await=true timeout=0 ${quoteArg(profile.name)}`);
                 if (!loaded || getConnectionManager()?.selectedProfile !== profile.id) {
                     toastr.error(`Could not load the connection profile "${profile.name}".`);
                     return;
                 }
                 loadedProfileName = profile.name;
+                // The model is set only once the connection is up, so list-based sources have their list.
+                connection = await ensureConnected((await runCommand('/api')).trim());
             }
         } else {
             const api = (await runCommand('/api')).trim();
@@ -305,14 +387,29 @@ async function switchToPin(pin) {
         // When a profile was just loaded, this is that profile's own model.
         const previous = (await runCommand('/model quiet=true')).trim();
         const result = (await runCommand(`/model quiet=true ${quoteArg(pin.model)}`)).trim();
-        if (result !== pin.model) {
+        const modelOk = result === pin.model;
+        let now = pin.model;
+        if (!modelOk) {
             // /model picks the closest match when the id is not in the list: undo that.
             let restored = !result || result === previous;
             if (previous && result !== previous) {
                 const back = (await runCommand(`/model quiet=true ${quoteArg(previous)}`)).trim();
                 restored = back === previous;
             }
-            const now = restored ? previous : (await runCommand('/model quiet=true')).trim();
+            now = restored ? previous : (await runCommand('/model quiet=true')).trim();
+        } else {
+            await syncCustomModelSelect(pin.model);
+        }
+
+        if (connection && connection.state === 'down') {
+            const modelText = modelOk
+                ? `the model is set to "${pin.model}"`
+                : `the model "${pin.model}" could not be set${now ? ` (using "${now}")` : ''}`;
+            toastr.error(`Could not connect to "${loadedProfileName}". The profile is loaded and ${modelText}. Press Connect in API Connections to try again.`);
+            return;
+        }
+
+        if (!modelOk) {
             const using = now ? ` Using "${now}".` : '';
             if (loadedProfileName) {
                 toastr.error(`The model "${pin.model}" is not available on the "${loadedProfileName}" connection. The profile was loaded with its own model.${using}`);
@@ -321,8 +418,11 @@ async function switchToPin(pin) {
             }
             return;
         }
-        await syncCustomModelSelect(pin.model);
-        toastr.success(`Switched to ${shortName(pin.model)}`);
+        if (connection && connection.state === 'unconfirmed') {
+            toastr.warning(`Switched to ${shortName(pin.model)}, but the connection to "${loadedProfileName}" could not be verified.`);
+        } else {
+            toastr.success(`Switched to ${shortName(pin.model)}`);
+        }
     } catch (error) {
         console.error(LOG, 'Switch failed', error);
         toastr.error('Could not switch to the pinned model.');

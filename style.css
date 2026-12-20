@@ -5,11 +5,37 @@
     order: 5;
     padding: 1px;
     font-size: calc(var(--bottomFormIconSize) * 0.9);
+    /* the busy spinner turns inside this box; its corners must not overflow into the chat bar,
+       or the chat column gains and loses a scrollbar as it spins */
+    overflow: hidden;
 }
 
 #leftSendForm > #model_pins_button.model-pins-busy {
     cursor: progress;
     opacity: 1;
+}
+
+/* Busy: swap the glyph for a spinner and rotate only the glyph; the button keeps its size. */
+#leftSendForm > #model_pins_button.model-pins-busy::before {
+    content: "\f110";
+    display: block;
+    width: 1em;
+    height: 1em;
+    line-height: 1;
+    text-align: center;
+    animation: model-pins-spin 1s linear infinite;
+}
+
+@keyframes model-pins-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #leftSendForm > #model_pins_button.model-pins-busy::before {
+        animation-duration: 3s;
+    }
 }
 
 body[data-generating="true"] #leftSendForm > #model_pins_button {
