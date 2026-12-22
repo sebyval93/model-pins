@@ -9,8 +9,9 @@
 const MODULE = 'modelPins';
 const LOG = '[model-pins]';
 const REMOVE_GUARD_MS = 500;
-// How long a switch to another profile waits for its connection to come up.
-const CONNECT_TIMEOUT_MS = 10000;
+// How long a switch waits for a connection check to finish. SillyTavern puts no time limit on a
+// check, so past this the switch reports that it is still connecting, not that it failed.
+const CONNECT_TIMEOUT_MS = 60000;
 // With auto-connect on, SillyTavern reconnects by itself ~100 ms after the API is reset;
 // give it this long to start before pressing Connect ourselves.
 const AUTO_CONNECT_GRACE_MS = 1000;
@@ -309,9 +310,10 @@ function connectionState() {
  * SillyTavern's auto-connect option reconnects by itself. So: wait for a check SillyTavern runs itself, and if
  * none comes, press the current API's Connect button once and wait for that check to finish.
  * @param {string} apiKey Result of /api (a key of CONNECT_API_MAP)
- * @returns {Promise<{ state: 'up'|'unconfirmed'|'down' }>} 'unconfirmed' is SillyTavern's "Status
- *   check bypassed": the check failed but sending is still allowed (a dead endpoint, or one that
- *   answers chat requests without offering a model list).
+ * @returns {Promise<{ state: 'up'|'unconfirmed'|'down'|'pending' }>} 'unconfirmed' is SillyTavern's
+ *   "Status check bypassed": the check failed but sending is still allowed (a dead endpoint, or one
+ *   that answers chat requests without offering a model list). 'pending' means the wait ran out
+ *   while a check was still running, so the connection may yet come up.
  */
 async function ensureConnected(apiKey) {
     const c = ctx();
@@ -343,7 +345,8 @@ async function ensureConnected(apiKey) {
         }
         await delay(100);
     }
-    return { state: connectionState() };
+    const state = connectionState();
+    return { state: state !== 'up' && checkRunning() ? 'pending' : state };
 }
 
 /**
@@ -427,6 +430,16 @@ async function switchToPin(pin) {
             now = restored ? previous : (await runCommand('/model quiet=true')).trim();
         } else {
             await syncCustomModelSelect(pin.model);
+        }
+
+        if (connection && connection.state === 'pending') {
+            if (modelOk) {
+                toastr.warning(`Still connecting to ${target}. The model is set to "${pin.model}".`);
+            } else {
+                const using = now ? ` (using "${now}")` : '';
+                toastr.warning(`Still connecting to ${target}. The model "${pin.model}" could not be set${using}. Select the pin again once connected.`);
+            }
+            return;
         }
 
         if (connection && connection.state === 'down') {
