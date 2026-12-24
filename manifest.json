@@ -7,6 +7,7 @@
     "css": "style.css",
     "author": "sebyval93",
     "version": "1.0.0",
+    "minimum_client_version": "1.13.5",
     "homePage": "https://github.com/sebyval93/model-pins",
     "description": "Pin a few models (each with the connection profile it lives on) and switch between them from a small menu in the chat bar."
 }
